@@ -46,16 +46,16 @@ jobs:
         env:
           REPO_URL: https://github.com/${{ github.repository }}.git
           BRANCH: ${{ github.ref_name }}
-          FRONTEND_DOMAIN: positivemoments.store
+          DOMAIN: positivemoments.store
           WWW_DOMAIN: www.positivemoments.store
-          BACKEND_DOMAIN: crm-api.positivemoments.store
           APP_DIR: /var/www/ai-crm
         with:
           host: ${{ secrets.HOSTINGER_HOST }}
           username: ${{ secrets.HOSTINGER_USER }}
           password: ${{ secrets.HOSTINGER_PASSWORD }}
           port: ${{ secrets.HOSTINGER_PORT }}
-          envs: REPO_URL,BRANCH,FRONTEND_DOMAIN,WWW_DOMAIN,BACKEND_DOMAIN,APP_DIR
+          envs: REPO_URL,BRANCH,DOMAIN,WWW_DOMAIN,APP_DIR
+          timeout: 60s
           script_stop: true
           command_timeout: 20m
           script: |
@@ -212,7 +212,7 @@ jobs:
             echo "=== 5. Building & starting Frontend (ai-crm-frontend) ==="
             cd "${APP_DIR}/Frontend"
             cat > .env.production <<EOF
-            NEXT_PUBLIC_API_URL=https://${BACKEND_DOMAIN}
+            NEXT_PUBLIC_API_URL=https://${DOMAIN}
             EOF
 
             npm install --no-audit --no-fund
@@ -243,28 +243,31 @@ jobs:
               exit 1
             fi
 
-            echo "=== 7. Configuring Nginx (isolated file, does not touch api.positivemoments.store) ==="
+            echo "=== 7. Configuring Nginx (single domain: ${DOMAIN}, does not touch api.positivemoments.store) ==="
             NGINX_AVAIL="/etc/nginx/sites-available/ai-crm"
             NGINX_ENABLED="/etc/nginx/sites-enabled/ai-crm"
 
-            # Informational check for any other Nginx site referencing these domains
+            # Informational check for any other Nginx site referencing this exact domain
             echo "Checking other Nginx configs (api.positivemoments.store will NOT be modified):"
-            $SUDO grep -rnE "server_name.*[[:space:]](${FRONTEND_DOMAIN}|${WWW_DOMAIN}|${BACKEND_DOMAIN})([[:space:];]|$)" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | grep -v "sites-enabled/ai-crm" || true
+            $SUDO grep -rnE "server_name.*[[:space:]](${DOMAIN}|${WWW_DOMAIN})([[:space:];]|$)" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | grep -v "sites-enabled/ai-crm" || true
 
             # Replace bare proxy_pass ports safely if SSL block already exists
-            if [ -f "$NGINX_AVAIL" ] && grep -q "ssl_certificate" "$NGINX_AVAIL"; then
-              echo "Existing SSL Nginx config found; preserving SSL directives and updating proxy ports..."
+            if [ -f "$NGINX_AVAIL" ] && grep -q "ssl_certificate" "$NGINX_AVAIL" && grep -q "location /api/" "$NGINX_AVAIL"; then
+              echo "Existing single-domain SSL Nginx config found; preserving SSL directives and updating proxy ports..."
               $SUDO sed -i -E "s|http://127\.0\.0\.1:30[0-9]{2}|http://127.0.0.1:${FRONTEND_PORT}|g" "$NGINX_AVAIL"
               $SUDO sed -i -E "s|http://127\.0\.0\.1:50[0-9]{2}|http://127.0.0.1:${BACKEND_PORT}|g" "$NGINX_AVAIL"
             else
               $SUDO tee "$NGINX_AVAIL" >/dev/null <<EOF
-            # AI CRM Frontend (${FRONTEND_DOMAIN})
+            # AI CRM Single Domain (${DOMAIN}) - /api/* -> Backend, /* -> Frontend
             server {
                 listen 80;
-                server_name ${FRONTEND_DOMAIN} ${WWW_DOMAIN};
+                server_name ${DOMAIN} ${WWW_DOMAIN};
 
-                location / {
-                    proxy_pass http://127.0.0.1:${FRONTEND_PORT};
+                client_max_body_size 15M;
+
+                # Express Backend API (keeps /api prefix intact)
+                location /api/ {
+                    proxy_pass http://127.0.0.1:${BACKEND_PORT};
                     proxy_http_version 1.1;
                     proxy_set_header Upgrade \$http_upgrade;
                     proxy_set_header Connection "upgrade";
@@ -273,18 +276,13 @@ jobs:
                     proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
                     proxy_set_header X-Forwarded-Proto \$scheme;
                     proxy_cache_bypass \$http_upgrade;
+                    proxy_buffering off;
+                    proxy_read_timeout 300s;
                 }
-            }
 
-            # AI CRM Backend API (${BACKEND_DOMAIN})
-            server {
-                listen 80;
-                server_name ${BACKEND_DOMAIN};
-
-                client_max_body_size 15M;
-
+                # Next.js Frontend
                 location / {
-                    proxy_pass http://127.0.0.1:${BACKEND_PORT};
+                    proxy_pass http://127.0.0.1:${FRONTEND_PORT};
                     proxy_http_version 1.1;
                     proxy_set_header Upgrade \$http_upgrade;
                     proxy_set_header Connection "upgrade";
@@ -331,31 +329,20 @@ jobs:
             }
 
             if command -v certbot >/dev/null 2>&1; then
-              if check_dns "$FRONTEND_DOMAIN"; then
-                if [ ! -d "/etc/letsencrypt/live/${FRONTEND_DOMAIN}" ]; then
+              if check_dns "$DOMAIN"; then
+                if [ ! -d "/etc/letsencrypt/live/${DOMAIN}" ]; then
                   if check_dns "$WWW_DOMAIN"; then
-                    echo "Requesting SSL certificate for ${FRONTEND_DOMAIN} and ${WWW_DOMAIN}..."
-                    $SUDO certbot --nginx -d "$FRONTEND_DOMAIN" -d "$WWW_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${FRONTEND_DOMAIN}. Check ports 80/443 and Nginx config."
+                    echo "Requesting SSL certificate for ${DOMAIN} and ${WWW_DOMAIN}..."
+                    $SUDO certbot --nginx -d "$DOMAIN" -d "$WWW_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${DOMAIN}. Check ports 80/443 and Nginx config."
                   else
-                    echo "::warning::DNS for ${WWW_DOMAIN} does NOT point to ${SERVER_IP} yet; requesting SSL for ${FRONTEND_DOMAIN} only."
-                    $SUDO certbot --nginx -d "$FRONTEND_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${FRONTEND_DOMAIN}. Check ports 80/443 and Nginx config."
+                    echo "::warning::DNS for ${WWW_DOMAIN} does NOT point to ${SERVER_IP} yet; requesting SSL for ${DOMAIN} only."
+                    $SUDO certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${DOMAIN}. Check ports 80/443 and Nginx config."
                   fi
                 else
-                  echo "SSL certificate already exists for ${FRONTEND_DOMAIN}."
+                  echo "SSL certificate already exists for ${DOMAIN}."
                 fi
               else
-                echo "::warning::DNS for ${FRONTEND_DOMAIN} does NOT point to ${SERVER_IP} yet. Update its DNS A record to ${SERVER_IP} in Hostinger, then re-run this workflow to issue SSL."
-              fi
-
-              if check_dns "$BACKEND_DOMAIN"; then
-                if [ ! -d "/etc/letsencrypt/live/${BACKEND_DOMAIN}" ]; then
-                  echo "Requesting SSL certificate for ${BACKEND_DOMAIN}..."
-                  $SUDO certbot --nginx -d "$BACKEND_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${BACKEND_DOMAIN}. Check ports 80/443 and Nginx config."
-                else
-                  echo "SSL certificate already exists for ${BACKEND_DOMAIN}."
-                fi
-              else
-                echo "::warning::DNS for ${BACKEND_DOMAIN} does NOT point to ${SERVER_IP} yet. Add DNS A record 'crm-api' -> ${SERVER_IP} in Hostinger, then re-run this workflow to issue SSL."
+                echo "::warning::DNS for ${DOMAIN} does NOT point to ${SERVER_IP} yet. Update its DNS A record to ${SERVER_IP} in Hostinger, then re-run this workflow to issue SSL."
               fi
             fi
 
