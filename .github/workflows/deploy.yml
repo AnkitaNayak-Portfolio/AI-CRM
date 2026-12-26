@@ -262,27 +262,41 @@ jobs:
               echo "Kept existing Backend/.env (updated PORT=${BACKEND_PORT})."
             fi
 
-            npm install --no-audit --no-fund
-            npx prisma generate
-            npm run build
+            echo "-> Installing Backend packages..."
+            npm install --no-audit --no-fund 2>&1
+            echo "-> Generating Prisma client..."
+            npx prisma generate 2>&1
+            echo "-> Compiling Backend TypeScript..."
+            if ! npm run build 2>&1; then
+              echo "::error::Backend TypeScript build failed!"
+              exit 1
+            fi
+            ls -la dist/index.js
 
             if grep -qE '^DATABASE_URL=.+' .env; then
               echo "DATABASE_URL found; running prisma db push..."
-              npx prisma db push --skip-generate || echo "::warning::prisma db push failed; falling back to sandbox mode if DB is unreachable."
-            fi
-
-            if pm2 describe ai-crm-backend >/dev/null 2>&1; then
-              pm2 restart ai-crm-backend --update-env
+              npx prisma db push --skip-generate 2>&1 || echo "::warning::prisma db push failed; falling back to sandbox mode if DB is unreachable."
             else
-              pm2 start dist/index.js --name ai-crm-backend --cwd "${APP_DIR}/Backend"
+              echo "No DATABASE_URL in .env; running in sandbox fallback mode."
             fi
-            pm2 save
 
-            sleep 3
+            echo "-> Starting PM2 process ai-crm-backend on port ${BACKEND_PORT}..."
+            if pm2 describe ai-crm-backend >/dev/null 2>&1; then
+              pm2 restart ai-crm-backend --update-env 2>&1
+            else
+              pm2 start dist/index.js --name ai-crm-backend --cwd "${APP_DIR}/Backend" 2>&1
+            fi
+            pm2 save 2>&1 || true
+
+            echo "-> Waiting for Backend health check..."
+            sleep 4
             CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${BACKEND_PORT}/" || echo "000")
             echo "Local Backend health check (127.0.0.1:${BACKEND_PORT}): HTTP ${CODE}"
             if [ "$CODE" != "200" ]; then
-              pm2 logs ai-crm-backend --lines 30 --nostream || true
+              echo "--- PM2 logs (last 40 lines) ---"
+              pm2 logs ai-crm-backend --lines 40 --nostream 2>&1 || true
+              echo "--- Direct node test ---"
+              timeout 5 node dist/index.js 2>&1 || true
               exit 1
             fi
 
