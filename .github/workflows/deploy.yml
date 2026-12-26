@@ -61,9 +61,33 @@ jobs:
           script: |
             set -euo pipefail
 
+            echo "=== 0. Server environment check ==="
+            echo "WHOAMI: $(whoami) | ID: $(id)"
+            echo "HOME: ${HOME:-unknown} | PWD: $(pwd)"
+            echo "UNAME: $(uname -a)"
+            echo "DOMAINS DIR:"
+            ls -la "$HOME/domains" 2>/dev/null || echo "(no ~/domains directory)"
+            echo "AVAILABLE TOOLS:"
+            for t in sudo apt-get yum dnf nginx apache2 node npm pm2 git curl openssl ss php; do
+              if command -v "$t" >/dev/null 2>&1; then
+                echo "  [OK] $t -> $(command -v "$t")"
+              else
+                echo "  [NO] $t"
+              fi
+            done
+            if [ -d "/opt/alt" ]; then
+              echo "HOSTINGER /opt/alt FOUND:"
+              ls /opt/alt 2>/dev/null || true
+            fi
+
             SUDO=""
             if [ "$(id -u)" -ne 0 ]; then
-              SUDO="sudo"
+              if command -v sudo >/dev/null 2>&1; then
+                SUDO="sudo"
+              else
+                echo "::error::Connected as non-root user '$(whoami)' without sudo (this looks like Hostinger Shared/Cloud Web Hosting, NOT a VPS with root access). Cannot run apt-get, nginx, or PM2 system commands."
+                exit 2
+              fi
             fi
 
             echo "=== 1. Checking server prerequisites ==="
