@@ -1,4 +1,4 @@
-name: Deploy AI CRM to Hostinger VPS
+name: Deploy AI CRM Frontend to Hostinger
 
 on:
   push:
@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify Builds
+  build-and-deploy:
+    name: Build & Deploy Frontend to positivemoments.store
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -30,321 +30,108 @@ jobs:
           npx prisma generate
           npm run build
 
-      - name: Verify Frontend TypeScript types
+      - name: Build Frontend static export
         working-directory: Frontend
+        env:
+          STATIC_EXPORT: "true"
+          NEXT_PUBLIC_API_URL: https://api.positivemoments.store
         run: |
           npm install --no-audit --no-fund
-          npx tsc --noEmit
+          # Local Windows-only dev route handler cannot be part of static export
+          if [ -d "src/app/api" ]; then
+            mv src/app/api /tmp/frontend-api-bak
+          fi
+          npm run build
+          if [ -d "/tmp/frontend-api-bak" ]; then
+            mv /tmp/frontend-api-bak src/app/api
+          fi
 
-  deploy:
-    name: Deploy to Hostinger VPS
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.2.0
-        env:
-          REPO_URL: https://github.com/${{ github.repository }}.git
-          BRANCH: ${{ github.ref_name }}
-          DOMAIN: positivemoments.store
-          WWW_DOMAIN: www.positivemoments.store
-          APP_DIR: /var/www/ai-crm
+      - name: Add .htaccess for LiteSpeed/Apache routing
+        working-directory: Frontend/out
+        run: |
+          cat > .htaccess <<'EOF'
+          Options -Indexes
+          DirectoryIndex index.html
+
+          <IfModule mod_rewrite.c>
+            RewriteEngine On
+            RewriteBase /
+
+            # Leave /api subdomain folder untouched
+            RewriteCond %{REQUEST_URI} ^/api(/|$) [NC]
+            RewriteRule ^ - [L]
+
+            # Dynamic campaign detail route fallback
+            RewriteCond %{REQUEST_FILENAME} !-f
+            RewriteCond %{REQUEST_FILENAME} !-d
+            RewriteRule ^whatsapp/campaigns/[^/]+/?$ /whatsapp/campaigns/camp-01/index.html [L]
+          </IfModule>
+
+          ErrorDocument 404 /404.html
+
+          <IfModule mod_headers.c>
+            <FilesMatch "\.(js|css|woff2?|png|jpg|jpeg|svg|webp|ico)$">
+              Header set Cache-Control "public, max-age=31536000, immutable"
+            </FilesMatch>
+            <FilesMatch "\.html$">
+              Header set Cache-Control "no-cache, no-store, must-revalidate"
+            </FilesMatch>
+          </IfModule>
+          EOF
+
+      - name: Package static export archive
+        working-directory: Frontend
+        run: |
+          tar -czf ../site.tar.gz -C out .
+          ls -lh ../site.tar.gz
+
+      - name: Upload archive to Hostinger via SCP
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.HOSTINGER_HOST }}
           username: ${{ secrets.HOSTINGER_USER }}
           password: ${{ secrets.HOSTINGER_PASSWORD }}
           port: ${{ secrets.HOSTINGER_PORT }}
-          envs: REPO_URL,BRANCH,DOMAIN,WWW_DOMAIN,APP_DIR
+          timeout: 60s
+          source: "site.tar.gz"
+          target: "domains/positivemoments.store"
+
+      - name: Extract into public_html (preserving /api)
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.HOSTINGER_HOST }}
+          username: ${{ secrets.HOSTINGER_USER }}
+          password: ${{ secrets.HOSTINGER_PASSWORD }}
+          port: ${{ secrets.HOSTINGER_PORT }}
           timeout: 60s
           script_stop: true
-          command_timeout: 20m
           script: |
             set -euo pipefail
+            SITE_DIR="$HOME/domains/positivemoments.store"
+            TARGET="${SITE_DIR}/public_html"
+            ARCHIVE="${SITE_DIR}/site.tar.gz"
 
-            echo "=== 0. Server environment check ==="
-            echo "WHOAMI: $(whoami) | ID: $(id)"
-            echo "HOME: ${HOME:-unknown} | PWD: $(pwd)"
-            echo "UNAME: $(uname -a)"
-            echo "DOMAINS DIR:"
-            ls -la "$HOME/domains" 2>/dev/null || echo "(no ~/domains directory)"
-            echo "AVAILABLE TOOLS:"
-            for t in sudo apt-get yum dnf nginx apache2 node npm pm2 git curl openssl ss php; do
-              if command -v "$t" >/dev/null 2>&1; then
-                echo "  [OK] $t -> $(command -v "$t")"
-              else
-                echo "  [NO] $t"
-              fi
-            done
-            if [ -d "/opt/alt" ]; then
-              echo "HOSTINGER /opt/alt FOUND:"
-              ls /opt/alt 2>/dev/null || true
-            fi
-
-            SUDO=""
-            if [ "$(id -u)" -ne 0 ]; then
-              if command -v sudo >/dev/null 2>&1; then
-                SUDO="sudo"
-              else
-                echo "::error::Connected as non-root user '$(whoami)' without sudo (this looks like Hostinger Shared/Cloud Web Hosting, NOT a VPS with root access). Cannot run apt-get, nginx, or PM2 system commands."
-                exit 2
-              fi
-            fi
-
-            echo "=== 1. Checking server prerequisites ==="
-            for cmd in git curl nginx; do
-              if ! command -v "$cmd" >/dev/null 2>&1; then
-                echo "Installing missing package: $cmd"
-                $SUDO apt-get update -y
-                $SUDO apt-get install -y "$cmd"
-              fi
-            done
-
-            NODE_MAJOR=0
-            if command -v node >/dev/null 2>&1; then
-              NODE_MAJOR=$(node -v | sed 's/v//' | cut -d. -f1)
-            fi
-            if [ "$NODE_MAJOR" -lt 18 ]; then
-              echo "Installing Node.js 20 LTS..."
-              curl -fsSL https://deb.nodesource.com/setup_20.x | $SUDO bash -
-              $SUDO apt-get install -y nodejs
-            fi
-            echo "Node version: $(node -v) | npm version: $(npm -v)"
-
-            if ! command -v pm2 >/dev/null 2>&1; then
-              echo "Installing PM2..."
-              $SUDO npm install -g pm2
-            fi
-
-            # Add swap if server RAM is small and no swap exists (prevents OOM during next build)
-            TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
-            SWAP_MEM_MB=$(free -m | awk '/^Swap:/{print $2}')
-            if [ "$TOTAL_MEM_MB" -lt 3072 ] && [ "$SWAP_MEM_MB" -lt 512 ]; then
-              echo "Low RAM (${TOTAL_MEM_MB}MB) with no swap; creating 2GB swapfile..."
-              $SUDO fallocate -l 2G /swapfile || $SUDO dd if=/dev/zero of=/swapfile bs=1M count=2048
-              $SUDO chmod 600 /swapfile
-              $SUDO mkswap /swapfile
-              $SUDO swapon /swapfile
-            fi
-
-            echo "=== 2. Syncing repository in ${APP_DIR} ==="
-            $SUDO mkdir -p "$APP_DIR"
-            $SUDO chown -R "$(id -u):$(id -g)" "$APP_DIR"
-
-            if [ ! -d "${APP_DIR}/.git" ]; then
-              git clone --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
-            else
-              cd "$APP_DIR"
-              git remote set-url origin "$REPO_URL"
-              git fetch origin "$BRANCH"
-              git checkout "$BRANCH"
-              git reset --hard "origin/${BRANCH}"
-            fi
-
-            echo "=== 3. Resolving non-conflicting local ports ==="
-            PORTS_FILE="${APP_DIR}/.deploy-ports"
-            find_free_port() {
-              local start=$1
-              local end=$2
-              local p
-              for p in $(seq "$start" "$end"); do
-                if ! ss -tlnH | awk '{print $4}' | grep -Eq "(:|\\])${p}\$"; then
-                  echo "$p"
-                  return 0
-                fi
-              done
-              return 1
-            }
-
-            if [ -f "$PORTS_FILE" ]; then
-              # shellcheck disable=SC1090
-              source "$PORTS_FILE"
-            fi
-
-            if [ -z "${BACKEND_PORT:-}" ]; then
-              BACKEND_PORT=$(find_free_port 5010 5090)
-            fi
-            if [ -z "${FRONTEND_PORT:-}" ]; then
-              FRONTEND_PORT=$(find_free_port 3010 3090)
-            fi
-
-            cat > "$PORTS_FILE" <<EOF
-            BACKEND_PORT=${BACKEND_PORT}
-            FRONTEND_PORT=${FRONTEND_PORT}
-            EOF
-            echo "Using isolated ports -> Backend: ${BACKEND_PORT}, Frontend: ${FRONTEND_PORT}"
-
-            echo "=== 4. Building & starting Backend (ai-crm-backend) ==="
-            cd "${APP_DIR}/Backend"
-            if [ ! -f .env ]; then
-              JWT_GEN=$(openssl rand -hex 32)
-              cat > .env <<EOF
-            PORT=${BACKEND_PORT}
-            NODE_ENV=production
-            JWT_SECRET=${JWT_GEN}
-            REDIS_HOST=127.0.0.1
-            REDIS_PORT=6379
-            EOF
-              echo "Created Backend/.env with generated JWT_SECRET (no DATABASE_URL set yet; sandbox fallback active)."
-            else
-              if grep -q '^PORT=' .env; then
-                sed -i "s/^PORT=.*/PORT=${BACKEND_PORT}/" .env
-              else
-                echo "PORT=${BACKEND_PORT}" >> .env
-              fi
-              echo "Kept existing Backend/.env (updated PORT=${BACKEND_PORT})."
-            fi
-
-            npm install --no-audit --no-fund
-            npx prisma generate
-            npm run build
-
-            if grep -qE '^DATABASE_URL=.+' .env; then
-              echo "DATABASE_URL detected; attempting prisma db push..."
-              npx prisma db push --skip-generate || echo "::warning::prisma db push failed; app will fall back if DB is unreachable."
-            fi
-
-            if pm2 describe ai-crm-backend >/dev/null 2>&1; then
-              pm2 restart ai-crm-backend --update-env
-            else
-              pm2 start dist/index.js --name ai-crm-backend --cwd "${APP_DIR}/Backend"
-            fi
-
-            echo "=== 5. Building & starting Frontend (ai-crm-frontend) ==="
-            cd "${APP_DIR}/Frontend"
-            cat > .env.production <<EOF
-            NEXT_PUBLIC_API_URL=https://${DOMAIN}
-            EOF
-
-            npm install --no-audit --no-fund
-            NODE_OPTIONS="--max-old-space-size=1536" npm run build
-
-            if pm2 describe ai-crm-frontend >/dev/null 2>&1; then
-              pm2 restart ai-crm-frontend --update-env
-            else
-              pm2 start ./node_modules/next/dist/bin/next \
-                --name ai-crm-frontend \
-                --cwd "${APP_DIR}/Frontend" \
-                -- start -H 127.0.0.1 -p "${FRONTEND_PORT}"
-            fi
-
-            pm2 save
-
-            echo "=== 6. Verifying local services ==="
-            sleep 4
-            BACKEND_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${BACKEND_PORT}/" || echo "000")
-            FRONTEND_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${FRONTEND_PORT}/" || echo "000")
-            echo "Local health check -> Backend (${BACKEND_PORT}): HTTP ${BACKEND_CODE}, Frontend (${FRONTEND_PORT}): HTTP ${FRONTEND_CODE}"
-            if [ "$BACKEND_CODE" != "200" ]; then
-              pm2 logs ai-crm-backend --lines 30 --nostream || true
-              exit 1
-            fi
-            if [ "$FRONTEND_CODE" != "200" ]; then
-              pm2 logs ai-crm-frontend --lines 30 --nostream || true
+            if [ ! -f "$ARCHIVE" ]; then
+              echo "::error::Uploaded archive not found at ${ARCHIVE}"
               exit 1
             fi
 
-            echo "=== 7. Configuring Nginx (single domain: ${DOMAIN}, does not touch api.positivemoments.store) ==="
-            NGINX_AVAIL="/etc/nginx/sites-available/ai-crm"
-            NGINX_ENABLED="/etc/nginx/sites-enabled/ai-crm"
+            mkdir -p "$TARGET"
 
-            # Informational check for any other Nginx site referencing this exact domain
-            echo "Checking other Nginx configs (api.positivemoments.store will NOT be modified):"
-            $SUDO grep -rnE "server_name.*[[:space:]](${DOMAIN}|${WWW_DOMAIN})([[:space:];]|$)" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | grep -v "sites-enabled/ai-crm" || true
-
-            # Replace bare proxy_pass ports safely if SSL block already exists
-            if [ -f "$NGINX_AVAIL" ] && grep -q "ssl_certificate" "$NGINX_AVAIL" && grep -q "location /api/" "$NGINX_AVAIL"; then
-              echo "Existing single-domain SSL Nginx config found; preserving SSL directives and updating proxy ports..."
-              $SUDO sed -i -E "s|http://127\.0\.0\.1:30[0-9]{2}|http://127.0.0.1:${FRONTEND_PORT}|g" "$NGINX_AVAIL"
-              $SUDO sed -i -E "s|http://127\.0\.0\.1:50[0-9]{2}|http://127.0.0.1:${BACKEND_PORT}|g" "$NGINX_AVAIL"
-            else
-              $SUDO tee "$NGINX_AVAIL" >/dev/null <<EOF
-            # AI CRM Single Domain (${DOMAIN}) - /api/* -> Backend, /* -> Frontend
-            server {
-                listen 80;
-                server_name ${DOMAIN} ${WWW_DOMAIN};
-
-                client_max_body_size 15M;
-
-                # Express Backend API (keeps /api prefix intact)
-                location /api/ {
-                    proxy_pass http://127.0.0.1:${BACKEND_PORT};
-                    proxy_http_version 1.1;
-                    proxy_set_header Upgrade \$http_upgrade;
-                    proxy_set_header Connection "upgrade";
-                    proxy_set_header Host \$host;
-                    proxy_set_header X-Real-IP \$remote_addr;
-                    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-                    proxy_set_header X-Forwarded-Proto \$scheme;
-                    proxy_cache_bypass \$http_upgrade;
-                    proxy_buffering off;
-                    proxy_read_timeout 300s;
-                }
-
-                # Next.js Frontend
-                location / {
-                    proxy_pass http://127.0.0.1:${FRONTEND_PORT};
-                    proxy_http_version 1.1;
-                    proxy_set_header Upgrade \$http_upgrade;
-                    proxy_set_header Connection "upgrade";
-                    proxy_set_header Host \$host;
-                    proxy_set_header X-Real-IP \$remote_addr;
-                    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-                    proxy_set_header X-Forwarded-Proto \$scheme;
-                    proxy_cache_bypass \$http_upgrade;
-                }
-            }
-            EOF
+            if [ -d "${TARGET}/api" ]; then
+              echo "Preserving existing public_html/api directory..."
             fi
 
-            NEW_LINK=0
-            if [ ! -e "$NGINX_ENABLED" ]; then
-              $SUDO ln -s "$NGINX_AVAIL" "$NGINX_ENABLED"
-              NEW_LINK=1
-            fi
+            # Remove previous frontend files without touching public_html/api
+            find "$TARGET" -mindepth 1 -maxdepth 1 ! -name 'api' -exec rm -rf {} +
 
-            if ! $SUDO nginx -t; then
-              if [ "$NEW_LINK" -eq 1 ]; then
-                $SUDO rm -f "$NGINX_ENABLED"
-              fi
-              echo "::error::Nginx configuration test failed. Rolled back ai-crm symlink so existing sites remain untouched."
-              exit 1
-            fi
-            $SUDO systemctl reload nginx
+            tar -xzf "$ARCHIVE" -C "$TARGET"
+            rm -f "$ARCHIVE"
 
-            echo "=== 8. Checking DNS & SSL (Certbot) ==="
-            SERVER_IP=$(curl -4fsS https://api.ipify.org || hostname -I | awk '{print $1}')
-            echo "VPS Public IP: ${SERVER_IP}"
+            # Ensure LiteSpeed can serve files cleanly (prevents 403 Forbidden)
+            chmod 755 "$TARGET"
+            find "$TARGET" -path "${TARGET}/api" -prune -o -type d -exec chmod 755 {} +
+            find "$TARGET" -path "${TARGET}/api" -prune -o -type f -exec chmod 644 {} +
 
-            if ! command -v certbot >/dev/null 2>&1; then
-              $SUDO apt-get update -y
-              $SUDO apt-get install -y certbot python3-certbot-nginx || echo "::warning::Could not install certbot automatically."
-            fi
-
-            check_dns() {
-              local dom=$1
-              local ips
-              ips=$(getent ahostsv4 "$dom" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')
-              echo "DNS ${dom} -> ${ips:-NONE}"
-              echo "$ips" | grep -qw "$SERVER_IP"
-            }
-
-            if command -v certbot >/dev/null 2>&1; then
-              if check_dns "$DOMAIN"; then
-                if [ ! -d "/etc/letsencrypt/live/${DOMAIN}" ]; then
-                  if check_dns "$WWW_DOMAIN"; then
-                    echo "Requesting SSL certificate for ${DOMAIN} and ${WWW_DOMAIN}..."
-                    $SUDO certbot --nginx -d "$DOMAIN" -d "$WWW_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${DOMAIN}. Check ports 80/443 and Nginx config."
-                  else
-                    echo "::warning::DNS for ${WWW_DOMAIN} does NOT point to ${SERVER_IP} yet; requesting SSL for ${DOMAIN} only."
-                    $SUDO certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${DOMAIN}. Check ports 80/443 and Nginx config."
-                  fi
-                else
-                  echo "SSL certificate already exists for ${DOMAIN}."
-                fi
-              else
-                echo "::warning::DNS for ${DOMAIN} does NOT point to ${SERVER_IP} yet. Update its DNS A record to ${SERVER_IP} in Hostinger, then re-run this workflow to issue SSL."
-              fi
-            fi
-
-            echo "=== Deployment complete ==="
-            pm2 status
+            echo "Deployed files in ${TARGET}:"
+            ls -la "$TARGET" | head -n 30
