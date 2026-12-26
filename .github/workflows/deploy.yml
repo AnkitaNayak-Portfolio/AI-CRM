@@ -34,7 +34,7 @@ jobs:
         working-directory: Frontend
         env:
           STATIC_EXPORT: "true"
-          NEXT_PUBLIC_API_URL: https://api.positivemoments.store
+          NEXT_PUBLIC_API_URL: https://crm-api.positivemoments.store
         run: |
           npm install --no-audit --no-fund
           # Local Windows-only dev route handler cannot be part of static export
@@ -137,7 +137,7 @@ jobs:
             ls -la "$TARGET" | head -n 30
 
   deploy-backend:
-    name: Deploy Backend to VPS (72.62.167.180)
+    name: Deploy Backend to VPS (72.61.255.98)
     needs: build-and-deploy
     runs-on: ubuntu-latest
     steps:
@@ -163,7 +163,7 @@ jobs:
           REPO_URL: https://github.com/${{ github.repository }}.git
           BRANCH: ${{ github.ref_name }}
           APP_DIR: /var/www/ai-crm-backend
-          BACKEND_DOMAIN: api.positivemoments.store
+          BACKEND_DOMAIN: crm-api.positivemoments.store
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
@@ -325,8 +325,19 @@ jobs:
                 exit 1
               fi
               $SUDO systemctl reload nginx
-              if command -v certbot >/dev/null 2>&1 && [ ! -d "/etc/letsencrypt/live/${BACKEND_DOMAIN}" ]; then
-                $SUDO certbot --nginx -d "$BACKEND_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${BACKEND_DOMAIN}."
+              SERVER_IP=$(curl -4fsS https://api.ipify.org || hostname -I | awk '{print $1}')
+              if ! command -v certbot >/dev/null 2>&1; then
+                $SUDO apt-get update -y
+                $SUDO apt-get install -y certbot python3-certbot-nginx || echo "::warning::Could not install certbot automatically."
+              fi
+              DNS_IPS=$(getent ahostsv4 "$BACKEND_DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')
+              echo "DNS ${BACKEND_DOMAIN} -> ${DNS_IPS:-NONE} | VPS IP -> ${SERVER_IP}"
+              if command -v certbot >/dev/null 2>&1 && echo "$DNS_IPS" | grep -qw "$SERVER_IP"; then
+                if [ ! -d "/etc/letsencrypt/live/${BACKEND_DOMAIN}" ]; then
+                  $SUDO certbot --nginx -d "$BACKEND_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || echo "::warning::Certbot failed for ${BACKEND_DOMAIN}."
+                fi
+              else
+                echo "::warning::DNS for ${BACKEND_DOMAIN} does NOT point to ${SERVER_IP} yet. Update DNS A record 'crm-api' -> ${SERVER_IP} in Hostinger, then re-run this workflow for SSL."
               fi
             fi
 
