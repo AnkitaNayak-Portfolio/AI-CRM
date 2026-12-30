@@ -26,6 +26,7 @@ export const ENDPOINTS = {
     verifyWhatsapp: "/api/client-admin/whatsapp/verify",
     metaForms: "/api/client-admin/meta-forms",
     verifySMTP: "/api/client-admin/smtp/verify",
+    testSMTP: "/api/client-admin/smtp/test",
     billingQuotas: "/api/client-admin/billing/quotas",
     billingInvoices: "/api/client-admin/billing/invoices",
     automationRules: "/api/client-admin/automation-rules",

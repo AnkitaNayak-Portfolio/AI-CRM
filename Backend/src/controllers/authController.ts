@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import prisma from "../config/db";
+import { getEnvSmtpConfig, sendEmail } from "../utils/mailer";
 
 const JWT_SECRET = process.env.JWT_SECRET || "super-secret-jwt-key-change-this-in-production";
 
@@ -300,6 +301,22 @@ export async function forgotPassword(req: Request, res: Response) {
   if (!email) {
     return res.status(400).json({ error: "Email is required" });
   }
+
+  const smtpConfig = getEnvSmtpConfig();
+  if (smtpConfig) {
+    try {
+      await sendEmail({
+        to: String(email).trim(),
+        subject: "Password Reset Request - Infotattva AI CRM",
+        text: `A password reset was requested for ${email}. If you did not request this, you can safely ignore this email.`,
+        html: `<p>A password reset was requested for <strong>${email}</strong>.</p><p>If you did not request this, you can safely ignore this email.</p>`,
+        config: smtpConfig,
+      });
+    } catch (err: any) {
+      console.error("[Auth] Failed to send forgot-password email:", err?.message);
+    }
+  }
+
   return res.status(200).json({ message: "Password reset link sent to your email" });
 }
 

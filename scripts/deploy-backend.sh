@@ -117,6 +117,26 @@ else
   echo "Kept existing Backend/.env (updated PORT=${BACKEND_PORT})."
 fi
 
+# Safely upsert optional SMTP env vars from GitHub Secrets (never logs values)
+upsert_env() {
+  local key=$1
+  local val=$2
+  if [ -n "$val" ]; then
+    local tmpfile
+    tmpfile=$(mktemp)
+    grep -v "^${key}=" .env > "$tmpfile" || true
+    printf '%s=%s\n' "$key" "$val" >> "$tmpfile"
+    mv "$tmpfile" .env
+    echo "Updated ${key} in Backend/.env"
+  fi
+}
+upsert_env "SMTP_HOST" "${SMTP_HOST:-}"
+upsert_env "SMTP_PORT" "${SMTP_PORT:-}"
+upsert_env "SMTP_USER" "${SMTP_USER:-}"
+upsert_env "SMTP_PASS" "${SMTP_PASS:-}"
+upsert_env "SMTP_ENCRYPTION" "${SMTP_ENCRYPTION:-}"
+upsert_env "SMTP_FROM" "${SMTP_FROM:-}"
+
 echo "-> npm install..."
 npm install --no-audit --no-fund
 echo "-> prisma generate..."

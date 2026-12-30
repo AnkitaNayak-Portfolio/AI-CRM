@@ -112,6 +112,7 @@ export default function IntegrationsPage() {
   const [smtpEncryption, setSmtpEncryption] = useState("SSL/TLS");
   const [smtpVerified, setSmtpVerified] = useState(false);
   const [isVerifyingSmtp, setIsVerifyingSmtp] = useState(false);
+  const [smtpTestEmail, setSmtpTestEmail] = useState("");
 
   // Notification Banner
   const triggerToast = (msg: string) => {
@@ -195,16 +196,18 @@ export default function IntegrationsPage() {
         smtpUser,
         smtpPass,
         smtpEncryption,
+        testToEmail: smtpTestEmail.trim() || undefined,
       });
       setIsVerifyingSmtp(false);
       setSmtpVerified(res.data.smtpVerified);
-      setSmtpHost(res.data.smtpHost);
-      setSmtpUser(res.data.smtpUser);
-      triggerToast("SMTP Settings verified! Connection check passed successfully.");
-    } catch (err) {
+      setSmtpHost(res.data.smtpHost || smtpHost);
+      setSmtpPort(res.data.smtpPort || smtpPort);
+      setSmtpUser(res.data.smtpUser || smtpUser);
+      triggerToast(res.data.message || "SMTP Settings verified! Connection check passed successfully.");
+    } catch (err: any) {
       console.error(err);
       setIsVerifyingSmtp(false);
-      toast.error("Failed to verify SMTP settings.");
+      toast.error(err?.response?.data?.error || "Failed to verify SMTP settings.");
     }
   };
 
@@ -805,7 +808,21 @@ export default function IntegrationsPage() {
                     <option>None (Insecure)</option>
                   </select>
                 </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-400 uppercase text-[9px] block">Send Test Email To (Optional)</label>
+                  <input
+                    type="email"
+                    value={smtpTestEmail}
+                    onChange={(e) => setSmtpTestEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full px-3 py-2 border rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-primary/20 outline-none"
+                  />
+                </div>
               </div>
+              <p className="text-[10px] text-slate-400 font-normal">
+                For Hostinger Business Email use host <code className="px-1 rounded bg-slate-100 dark:bg-slate-800">smtp.hostinger.com</code>, port <code className="px-1 rounded bg-slate-100 dark:bg-slate-800">465</code> with <strong>SSL/TLS</strong> (or port <code className="px-1 rounded bg-slate-100 dark:bg-slate-800">587</code> with <strong>STARTTLS</strong>).
+              </p>
 
               <div className="flex gap-2 justify-end pt-4 border-t border-slate-100 dark:border-slate-800">
                 <button

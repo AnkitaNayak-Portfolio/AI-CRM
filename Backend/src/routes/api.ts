@@ -223,6 +223,12 @@ router.post(
   authorizeRoles(["client-admin", "team"]),
   clientAdminController.verifySMTP
 );
+router.post(
+  "/client-admin/smtp/test",
+  authenticateJWT,
+  authorizeRoles(["client-admin", "team"]),
+  clientAdminController.sendTestEmail
+);
 router.get(
   "/client-admin/company/config",
   authenticateJWT,

@@ -179,18 +179,28 @@ jobs:
         env:
           REPO_URL: https://github.com/${{ github.repository }}.git
           BRANCH: ${{ github.ref_name }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_ENCRYPTION: ${{ secrets.SMTP_ENCRYPTION }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           password: ${{ secrets.VPS_PASSWORD }}
           port: ${{ secrets.VPS_PORT }}
-          envs: REPO_URL,BRANCH
+          envs: REPO_URL,BRANCH,SMTP_HOST,SMTP_PORT,SMTP_USER,SMTP_PASS,SMTP_ENCRYPTION,SMTP_FROM
           timeout: 60s
           command_timeout: 20m
           script: |
             sed -i 's/\r$//' /tmp/deploy-backend.sh
             chmod +x /tmp/deploy-backend.sh
-            REPO_URL="$REPO_URL" BRANCH="$BRANCH" bash /tmp/deploy-backend.sh > /tmp/deploy-ai-crm.log 2>&1
+            REPO_URL="$REPO_URL" BRANCH="$BRANCH" \
+              SMTP_HOST="$SMTP_HOST" SMTP_PORT="$SMTP_PORT" \
+              SMTP_USER="$SMTP_USER" SMTP_PASS="$SMTP_PASS" \
+              SMTP_ENCRYPTION="$SMTP_ENCRYPTION" SMTP_FROM="$SMTP_FROM" \
+              bash /tmp/deploy-backend.sh > /tmp/deploy-ai-crm.log 2>&1
             RC=$?
             cat /tmp/deploy-ai-crm.log
             rm -f /tmp/deploy-backend.sh

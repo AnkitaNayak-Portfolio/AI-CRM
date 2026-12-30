@@ -20,6 +20,12 @@ import {
   mapRuleTriggerToFrontend,
   mapRuleTriggerToPrisma
 } from "../utils/mappers";
+import {
+  getEnvSmtpConfig,
+  normalizeSmtpConfig,
+  verifySmtpConnection,
+  sendEmail
+} from "../utils/mailer";
 
 // ==========================================
 // DASHBOARD
@@ -554,27 +560,135 @@ export async function verifySMTP(req: AuthenticatedRequest, res: Response) {
   const companyId = req.user?.companyId;
   if (!companyId) return res.status(400).json({ error: "Tenant Company ID is missing" });
 
-  const { smtpHost, smtpPort, smtpUser, smtpPass, smtpEncryption } = req.body;
+  const { smtpHost, smtpPort, smtpUser, smtpPass, smtpEncryption, testToEmail } = req.body || {};
+
+  const config = normalizeSmtpConfig({
+    smtpHost,
+    smtpPort,
+    smtpUser,
+    smtpPass,
+    smtpEncryption,
+  });
+
+  if (!config) {
+    return res.status(400).json({
+      error: "SMTP host, username, and password are required."
+    });
+  }
 
   try {
-    const company = await prisma.company.update({
+    await verifySmtpConnection(config);
+  } catch (err: any) {
+    return res.status(400).json({
+      smtpVerified: false,
+      error: `SMTP verification failed: ${err?.message || "Could not connect to mail server"}`
+    });
+  }
+
+  let testEmailSent = false;
+  if (testToEmail && String(testToEmail).trim()) {
+    try {
+      await sendEmail({
+        to: String(testToEmail).trim(),
+        subject: "CRM SMTP Verification Test",
+        text: `Your SMTP connection (${config.host}:${config.port} as ${config.user}) is working properly.`,
+        html: `<p>Your CRM SMTP connection is <strong>verified and working</strong>.</p><p>Host: ${config.host}:${config.port}<br/>Sender: ${config.user}</p>`,
+        config,
+      });
+      testEmailSent = true;
+    } catch (err: any) {
+      return res.status(400).json({
+        smtpVerified: true,
+        testEmailSent: false,
+        error: `SMTP connected, but test email failed: ${err?.message || "Send failed"}`
+      });
+    }
+  }
+
+  let savedToDatabase = false;
+  try {
+    await prisma.company.update({
       where: { id: companyId },
       data: {
-        smtpHost,
-        smtpPort,
-        smtpUser,
-        smtpPass,
-        smtpEncryption,
+        smtpHost: config.host,
+        smtpPort: String(config.port),
+        smtpUser: config.user,
+        smtpPass: config.pass,
+        smtpEncryption: config.encryption || "SSL/TLS",
         smtpVerified: true
       }
     });
-    return res.status(200).json({
-      smtpVerified: company.smtpVerified,
-      smtpHost: company.smtpHost,
-      smtpUser: company.smtpUser
+    savedToDatabase = true;
+  } catch (dbErr: any) {
+    console.warn("[SMTP] Could not persist SMTP settings to DB (sandbox mode):", dbErr?.message);
+  }
+
+  return res.status(200).json({
+    smtpVerified: true,
+    smtpHost: config.host,
+    smtpPort: String(config.port),
+    smtpUser: config.user,
+    smtpEncryption: config.encryption || "SSL/TLS",
+    testEmailSent,
+    savedToDatabase,
+    message: testEmailSent
+      ? `SMTP verified and test email sent to ${String(testToEmail).trim()}`
+      : "SMTP credentials verified successfully"
+  });
+}
+
+// POST /smtp/test
+export async function sendTestEmail(req: AuthenticatedRequest, res: Response) {
+  const companyId = req.user?.companyId;
+  if (!companyId) return res.status(400).json({ error: "Tenant Company ID is missing" });
+
+  const { to, subject, message, smtpHost, smtpPort, smtpUser, smtpPass, smtpEncryption } = req.body || {};
+  if (!to || !String(to).trim()) {
+    return res.status(400).json({ error: "Recipient email ('to') is required." });
+  }
+
+  let dbSmtp: any = null;
+  try {
+    dbSmtp = await prisma.company.findUnique({
+      where: { id: companyId },
+      select: { smtpHost: true, smtpPort: true, smtpUser: true, smtpPass: true, smtpEncryption: true }
     });
-  } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+  } catch {
+    // Database offline — fall back to request body or env vars
+  }
+
+  const config = normalizeSmtpConfig({
+    smtpHost: smtpHost || dbSmtp?.smtpHost,
+    smtpPort: smtpPort || dbSmtp?.smtpPort,
+    smtpUser: smtpUser || dbSmtp?.smtpUser,
+    smtpPass: smtpPass || dbSmtp?.smtpPass,
+    smtpEncryption: smtpEncryption || dbSmtp?.smtpEncryption,
+  });
+
+  if (!config) {
+    return res.status(400).json({
+      error: "SMTP is not configured yet. Provide SMTP credentials or set SMTP_HOST, SMTP_USER, and SMTP_PASS on the server."
+    });
+  }
+
+  try {
+    const info = await sendEmail({
+      to: String(to).trim(),
+      subject: String(subject || "Test Email from Infotattva AI CRM"),
+      text: String(message || `This is a test email sent via ${config.host} from ${config.user}.`),
+      html: `<p>${String(message || `This is a test email sent via <strong>${config.host}</strong> from <strong>${config.user}</strong>.`)}</p>`,
+      config,
+    });
+    return res.status(200).json({
+      success: true,
+      messageId: info.messageId,
+      from: config.from || config.user,
+      to: String(to).trim(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      error: `Failed to send email: ${err?.message || "Unknown SMTP error"}`
+    });
   }
 }
 
@@ -582,6 +696,19 @@ export async function verifySMTP(req: AuthenticatedRequest, res: Response) {
 export async function getCompanyConfig(req: AuthenticatedRequest, res: Response) {
   const companyId = req.user?.companyId;
   if (!companyId) return res.status(400).json({ error: "Tenant Company ID is missing" });
+
+  const envSmtp = getEnvSmtpConfig();
+  const fallbackConfig = {
+    id: "company-infotattva-id",
+    whatsappPhone: "+91 94380 99999",
+    whatsappName: "Infotattva Business Live Desk",
+    whatsappConnected: true,
+    smtpHost: envSmtp?.host || "",
+    smtpPort: envSmtp ? String(envSmtp.port) : "465",
+    smtpUser: envSmtp?.user || "",
+    smtpEncryption: envSmtp?.encryption || "SSL/TLS",
+    smtpVerified: Boolean(envSmtp),
+  };
 
   try {
     const company = await prisma.company.findUnique({
@@ -600,32 +727,12 @@ export async function getCompanyConfig(req: AuthenticatedRequest, res: Response)
     });
 
     if (!company) {
-      return res.status(200).json({
-        id: "company-infotattva-id",
-        whatsappPhone: "+91 94380 99999",
-        whatsappName: "Infotattva Business Live Desk",
-        whatsappConnected: true,
-        smtpHost: "smtp.infotattva.com",
-        smtpPort: "587",
-        smtpUser: "alerts@infotattva.com",
-        smtpEncryption: "SSL/TLS",
-        smtpVerified: true,
-      });
+      return res.status(200).json(fallbackConfig);
     }
 
     return res.status(200).json(company);
   } catch (error: any) {
-    return res.status(200).json({
-      id: "company-infotattva-id",
-      whatsappPhone: "+91 94380 99999",
-      whatsappName: "Infotattva Business Live Desk",
-      whatsappConnected: true,
-      smtpHost: "smtp.infotattva.com",
-      smtpPort: "587",
-      smtpUser: "alerts@infotattva.com",
-      smtpEncryption: "SSL/TLS",
-      smtpVerified: true,
-    });
+    return res.status(200).json(fallbackConfig);
   }
 }
 
