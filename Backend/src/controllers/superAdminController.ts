@@ -3,6 +3,55 @@ import { AuthenticatedRequest } from "../middleware/auth";
 import prisma from "../config/db";
 import bcrypt from "bcryptjs";
 
+// In-memory sandbox companies store (used only when PostgreSQL is offline)
+const sandboxCompanies: Array<{
+  id: string;
+  name: string;
+  industry: string;
+  contactPerson: string;
+  email: string;
+  plan: string;
+  status: string;
+  leadsCount: number;
+  planPrice: number | null;
+  planUpgradedDate: string | null;
+  credits: number;
+}> = [
+  {
+    id: "company-infotattva-id",
+    name: "Infotattva Business Solutions",
+    industry: "SaaS & Retail Solutions",
+    contactPerson: "Pradeep Patra",
+    email: "contact@infotattva.com",
+    plan: "Growth Plan",
+    status: "active",
+    leadsCount: 14,
+    planPrice: 15000,
+    planUpgradedDate: "2026-05-28T00:00:00.000Z",
+    credits: 1000
+  },
+  {
+    id: "comp_01",
+    name: "BrightWave Innovations",
+    industry: "Real Estate",
+    contactPerson: "Michael Vance",
+    email: "michael@example.com",
+    plan: "Starter Plan",
+    status: "active",
+    leadsCount: 8,
+    planPrice: 5000,
+    planUpgradedDate: "2026-05-15T00:00:00.000Z",
+    credits: 500
+  }
+];
+
+function getDefaultPlanPrice(planName?: string): number {
+  const p = (planName || "").toLowerCase();
+  if (p.includes("premium")) return 50000;
+  if (p.includes("growth")) return 15000;
+  return 5000;
+}
+
 // GET /companies
 export async function getCompanies(req: AuthenticatedRequest, res: Response) {
   try {
@@ -40,36 +89,7 @@ export async function getCompanies(req: AuthenticatedRequest, res: Response) {
     console.warn("[SuperAdmin] DB getCompanies failed, falling back to demo companies:", error.message);
   }
 
-  // Fallback demo companies for sandbox / demo mode when database is not connected
-  const demoCompanies = [
-    {
-      id: "company-infotattva-id",
-      name: "Infotattva Business Solutions",
-      industry: "SaaS & Retail Solutions",
-      contactPerson: "Pradeep Patra",
-      email: "contact@infotattva.com",
-      plan: "Growth Plan",
-      status: "active",
-      leadsCount: 14,
-      planPrice: 15000,
-      planUpgradedDate: "2026-05-28T00:00:00.000Z",
-      credits: 1000
-    },
-    {
-      id: "comp_01",
-      name: "BrightWave Innovations",
-      industry: "Real Estate",
-      contactPerson: "Michael Vance",
-      email: "michael@example.com",
-      plan: "Starter Plan",
-      status: "active",
-      leadsCount: 8,
-      planPrice: 5000,
-      planUpgradedDate: "2026-05-15T00:00:00.000Z",
-      credits: 500
-    }
-  ];
-  return res.status(200).json(demoCompanies);
+  return res.status(200).json(sandboxCompanies);
 }
 
 // POST /companies (Register Tenant)
@@ -154,7 +174,26 @@ export async function createCompany(req: AuthenticatedRequest, res: Response) {
     });
 
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    console.warn("[SuperAdmin] DB createCompany failed, using sandbox mode:", error.message);
+    const existsInSandbox = sandboxCompanies.some(c => c.email.toLowerCase() === String(email).toLowerCase());
+    if (existsInSandbox) {
+      return res.status(400).json({ error: "Company email is already registered" });
+    }
+    const newCompany = {
+      id: `comp_sandbox_${Date.now()}`,
+      name,
+      industry: industry || "Real Estate",
+      contactPerson: "Company Admin",
+      email,
+      plan: plan || "Starter Plan",
+      status: "active",
+      leadsCount: 0,
+      planPrice: getDefaultPlanPrice(plan),
+      planUpgradedDate: new Date().toISOString(),
+      credits: credits !== undefined ? Number(credits) : 1000
+    };
+    sandboxCompanies.unshift(newCompany);
+    return res.status(201).json(newCompany);
   }
 }
 
@@ -185,7 +224,12 @@ export async function toggleCompanyStatus(req: AuthenticatedRequest, res: Respon
 
     return res.status(200).json({ id: company.id, status: company.status.toLowerCase() });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    console.warn("[SuperAdmin] DB toggleCompanyStatus failed, using sandbox mode:", error.message);
+    const target = sandboxCompanies.find(c => c.id === id);
+    if (target) {
+      target.status = status;
+    }
+    return res.status(200).json({ id, status });
   }
 }
 
@@ -482,7 +526,26 @@ export async function updateCompany(req: AuthenticatedRequest, res: Response) {
       credits: updated.credits
     });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    console.warn("[SuperAdmin] DB updateCompany failed, using sandbox mode:", error.message);
+    const target = sandboxCompanies.find(c => c.id === id);
+    const updatedPlan = plan || target?.plan || "Starter Plan";
+    const updatedObj = {
+      id,
+      name: name || target?.name || "Workspace Company",
+      industry: industry || target?.industry || "Real Estate",
+      contactPerson: target?.contactPerson || "Company Admin",
+      email: email || target?.email || "admin@example.com",
+      plan: updatedPlan,
+      status: target?.status || "active",
+      leadsCount: target?.leadsCount ?? 0,
+      planPrice: getDefaultPlanPrice(updatedPlan),
+      planUpgradedDate: plan ? new Date().toISOString() : (target?.planUpgradedDate || null),
+      credits: credits !== undefined ? Number(credits) : (target?.credits ?? 1000)
+    };
+    if (target) {
+      Object.assign(target, updatedObj);
+    }
+    return res.status(200).json(updatedObj);
   }
 }
 

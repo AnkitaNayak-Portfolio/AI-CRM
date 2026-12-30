@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 
-const JWT_SECRET = process.env.JWT_SECRET || "super-secret-jwt-key-change-this-in-production";
+export function getJwtSecret(): string {
+  return process.env.JWT_SECRET || "super-secret-jwt-key-change-this-in-production";
+}
 
 export interface AuthenticatedRequest extends Request {
   user?: {
@@ -14,9 +16,9 @@ export interface AuthenticatedRequest extends Request {
 
 export function authenticateJWT(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
-  console.log(`[Auth Middleware] Path: ${req.path}, Authorization Header:`, authHeader);
+  console.log(`[Auth Middleware] Path: ${req.path}, Authorization Header:`, authHeader ? "Present" : "Missing");
   if (!authHeader) {
-    return res.status(410).json({ error: "Missing authorization token" });
+    return res.status(401).json({ error: "Missing authorization token" });
   }
 
   const token = authHeader.split(" ")[1];
@@ -25,7 +27,7 @@ export function authenticateJWT(req: AuthenticatedRequest, res: Response, next: 
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
+    const decoded = jwt.verify(token, getJwtSecret()) as any;
     req.user = decoded;
     next();
   } catch (error) {

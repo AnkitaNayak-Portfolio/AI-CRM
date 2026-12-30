@@ -25,4 +25,27 @@ axiosInstance.interceptors.request.use(
   }
 );
 
+axiosInstance.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (typeof window !== "undefined") {
+      const status = error?.response?.status;
+      const msg = String(error?.response?.data?.error || "").toLowerCase();
+      const isAuthFailure =
+        status === 401 ||
+        (status === 403 && (msg.includes("expired token") || msg.includes("unauthorized")));
+      const isLoginRequest = String(error?.config?.url || "").includes("/auth/login");
+
+      if (isAuthFailure && !isLoginRequest) {
+        localStorage.removeItem("token");
+        localStorage.removeItem("user");
+        if (!window.location.pathname.startsWith("/auth/")) {
+          window.location.href = "/auth/login";
+        }
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
 export default axiosInstance;

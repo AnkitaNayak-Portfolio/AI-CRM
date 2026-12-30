@@ -3,8 +3,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import prisma from "../config/db";
 import { getEnvSmtpConfig, sendEmail } from "../utils/mailer";
-
-const JWT_SECRET = process.env.JWT_SECRET || "super-secret-jwt-key-change-this-in-production";
+import { getJwtSecret } from "../middleware/auth";
 
 const SANDBOX_PROFILES: Record<string, any> = {
   "superadmin@infotattva.com": {
@@ -71,7 +70,7 @@ export async function login(req: Request, res: Response) {
             role: sandboxUser.role,
             companyId: sandboxUser.companyId
           },
-          JWT_SECRET,
+          getJwtSecret(),
           { expiresIn: "24h" }
         );
 
@@ -275,7 +274,7 @@ export async function login(req: Request, res: Response) {
         role: dbUser.role.toLowerCase().replace("_", "-"),
         companyId: dbUser.companyId
       },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: "24h" }
     );
 

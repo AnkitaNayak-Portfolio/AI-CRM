@@ -1,10 +1,11 @@
+import dotenv from "dotenv";
+
+// Initialize environment variables BEFORE importing routes/controllers/middleware
+dotenv.config();
+
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 import router from "./routes/api";
-
-// Initialize environment variables configuration
-dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
